@@ -7,7 +7,7 @@ repository.workspace = true
 
 [[bin]]
 name = "task-manager"
-path = "src/main.rs"
+path = "main.rs"
 
 [dependencies]
 shared = { workspace = true }

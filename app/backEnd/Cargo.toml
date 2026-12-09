@@ -5,9 +5,12 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+path = "lib.rs"
+
 [dependencies]
 shared = { workspace = true }
 # Machine-wide numbers: CPU/memory ("system"), interfaces ("network"), uid -> name ("user").
-# The process list uses Darwin APIs directly (see src/darwin.rs).
+# The process list uses Darwin APIs directly (see the macOS FFI section of lib.rs).
 sysinfo = { version = "0.40", default-features = false, features = ["system", "network", "user"] }
 libc = "0.2"
