@@ -230,7 +230,7 @@ fn detail(ui: &mut egui::Ui, r: Resource, h: &History, snap: &Snapshot) {
             let subtitle = match r {
                 Resource::Cpu => s.cpu_brand.clone(),
                 Resource::Memory => format!("{} installed", format_bytes(s.memory_total_bytes)),
-                Resource::Disk => "All processes".to_owned(),
+                Resource::Disk => "All physical disks".to_owned(),
                 Resource::Network => "All interfaces".to_owned(),
             };
             ui.label(RichText::new(subtitle).size(15.0));

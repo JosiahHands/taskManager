@@ -12,6 +12,11 @@ on:
 permissions:
   contents: write
 
+# One release build per tag at a time; never cancel a half-published release.
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -50,8 +55,18 @@ jobs:
           fi
           echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
 
+      - name: Test
+        run: cargo test --workspace --locked
+
       - name: Build and bundle
         run: VERSION="${{ steps.version.outputs.version }}" ./scripts/bundle-macos.sh
+
+      - name: Verify app icon
+        run: |
+          if [ ! -s dist/TaskManager.app/Contents/Resources/AppIcon.icns ]; then
+            echo "::error::Contents/Resources/AppIcon.icns is missing from the bundle"
+            exit 1
+          fi
 
       - name: Verify universal binary
         run: |

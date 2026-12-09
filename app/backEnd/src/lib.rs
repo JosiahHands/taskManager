@@ -1,5 +1,8 @@
 //! System sampler: runs on a background thread, sends [`Update`]s, accepts [`Command`]s.
 //!
+//! macOS only: the process list uses Darwin APIs (`sysctl(KERN_PROC)`,
+//! `proc_pidinfo`, IOKit) directly.
+//!
 //! ```no_run
 //! let (commands, updates) = backend::spawn(1000, || { /* request a repaint */ });
 //! for update in updates.try_iter() {
@@ -8,18 +11,23 @@
 //! commands.send(shared::Command::SetInterval { millis: 2000 }).ok();
 //! ```
 
+#[cfg(not(target_os = "macos"))]
+compile_error!("the backend crate only supports macOS");
+
+mod darwin;
 mod kill;
+mod processes;
 mod sampler;
 
 use sampler::Sampler;
 use shared::{Command, CommandResult, Update};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// Allowed sampling interval range, in milliseconds.
 const MIN_INTERVAL_MS: u64 = 250;
 const MAX_INTERVAL_MS: u64 = 10_000;
-/// After a successful kill, sample again this soon so the process disappears
+/// After a signal is sent, sample again this soon so the process disappears
 /// from the list promptly instead of waiting for the next regular tick.
 const RESAMPLE_AFTER_KILL: Duration = Duration::from_millis(300);
 
@@ -56,13 +64,14 @@ struct Worker<F> {
     /// `None` if sysinfo could not initialise; commands still work, but no snapshots are sent.
     sampler: Option<Sampler>,
     interval: Duration,
+    /// When the last sample started.
     last_tick: Instant,
     next_tick: Instant,
     updates: Sender<Update>,
     on_update: F,
 }
 
-/// The update receiver was dropped: the GUI is gone, so the thread should stop.
+/// The thread should stop: the GUI dropped one end of a channel.
 struct Disconnected;
 
 impl<F: Fn()> Worker<F> {
@@ -83,55 +92,63 @@ impl<F: Fn()> Worker<F> {
         }
     }
 
-    /// Main loop: sample on schedule, and in between block on the command
-    /// channel so commands are handled as soon as they arrive.
     fn run(mut self, commands: &Receiver<Command>) {
+        // Returns only on disconnect.
+        let _ = self.run_until_disconnected(commands);
+    }
+
+    /// Main loop. Pending commands are always drained before the next sample,
+    /// so a slow sample or a slow `on_update` can never starve them; while
+    /// waiting for the next tick we block on the command channel.
+    fn run_until_disconnected(&mut self, commands: &Receiver<Command>) -> Result<(), Disconnected> {
         loop {
+            loop {
+                match commands.try_recv() {
+                    Ok(command) => self.handle(command)?,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return Err(Disconnected),
+                }
+            }
             let now = Instant::now();
             if now >= self.next_tick {
-                if self.tick(now).is_err() {
-                    return;
-                }
+                self.tick(now)?;
                 continue;
             }
-            let result = match commands.recv_timeout(self.next_tick - now) {
-                Ok(command) => self.handle(command),
-                Err(RecvTimeoutError::Timeout) => Ok(()),
-                Err(RecvTimeoutError::Disconnected) => return,
-            };
-            if result.is_err() {
-                return;
+            match commands.recv_timeout(self.next_tick - now) {
+                Ok(command) => self.handle(command)?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Disconnected),
             }
         }
     }
 
     fn tick(&mut self, now: Instant) -> Result<(), Disconnected> {
         self.last_tick = now;
-        // Keep a steady cadence, but don't try to "catch up" if sampling overran.
-        self.next_tick = (self.next_tick + self.interval).max(now + self.interval);
-        match self.sampler.as_mut() {
-            Some(sampler) => {
-                let snapshot = sampler.sample();
-                self.send(Update::Snapshot(snapshot))
-            }
-            None => Ok(()),
+        if let Some(sampler) = self.sampler.as_mut() {
+            let snapshot = sampler.sample();
+            self.send(Update::Snapshot(snapshot))?;
         }
+        // Schedule from completion: if sampling (or the callback) overran the
+        // interval we wait a full interval rather than sampling back-to-back.
+        self.next_tick = Instant::now() + self.interval;
+        Ok(())
     }
 
     fn handle(&mut self, command: Command) -> Result<(), Disconnected> {
         match command {
-            Command::Kill { pid, mode } => {
-                let result = kill::kill(pid, mode);
-                if matches!(result, CommandResult::Killed { .. }) {
+            Command::Kill { target, mode } => {
+                let result = kill::kill(target, mode);
+                if matches!(result, CommandResult::SignalSent { .. }) {
                     self.next_tick = self.next_tick.min(Instant::now() + RESAMPLE_AFTER_KILL);
                 }
                 self.send(Update::CommandResult(result))
             }
             Command::SetInterval { millis } => {
                 self.interval = clamp_interval(millis);
-                // Re-anchor on the last sample so a shorter interval takes effect now
-                // (if that moment has already passed, the loop samples immediately).
-                self.next_tick = self.last_tick + self.interval;
+                // A shorter interval takes effect now (if that moment has passed,
+                // the loop samples immediately); never postpone an earlier tick,
+                // e.g. the quick re-sample scheduled after a kill.
+                self.next_tick = self.next_tick.min(self.last_tick + self.interval);
                 Ok(())
             }
         }
@@ -147,7 +164,7 @@ impl<F: Fn()> Worker<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::{KillMode, Snapshot};
+    use shared::{KillMode, ProcessKey, Snapshot};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -175,6 +192,16 @@ mod tests {
                 Update::CommandResult(r) => return r,
                 Update::Snapshot(_) => continue,
             }
+        }
+    }
+
+    fn kill_pid_1() -> Command {
+        Command::Kill {
+            target: ProcessKey {
+                pid: 1,
+                start_time: 0,
+            },
+            mode: KillMode::Graceful,
         }
     }
 
@@ -218,17 +245,35 @@ mod tests {
 
         // The next tick is ~10 s away, so a prompt reply proves we don't wait for it.
         let sent = Instant::now();
-        commands
-            .send(Command::Kill {
-                pid: 1,
-                mode: KillMode::Graceful,
-            })
-            .unwrap();
+        commands.send(kill_pid_1()).unwrap();
         match next_result(&updates) {
-            CommandResult::Failed { pid: 1, error } => assert!(error.contains("pid 1")),
+            CommandResult::Failed { target, error } => {
+                assert_eq!(target.pid, 1);
+                assert!(error.contains("pid 1"));
+            }
             other => panic!("unexpected {other:?}"),
         }
         assert!(sent.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn slow_callback_does_not_starve_commands() {
+        // Every send is followed by a callback longer than the interval, so the
+        // sampler is always "late"; commands must still be served each round.
+        let (commands, updates) = spawn(250, || std::thread::sleep(Duration::from_millis(600)));
+        next_snapshot(&updates);
+        commands.send(kill_pid_1()).unwrap();
+        let sent = Instant::now();
+        assert!(matches!(
+            next_result(&updates),
+            CommandResult::Failed { .. }
+        ));
+        // At most one sample + callback + the reply.
+        assert!(
+            sent.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            sent.elapsed()
+        );
     }
 
     #[test]
@@ -237,15 +282,21 @@ mod tests {
             .arg("30")
             .spawn()
             .unwrap();
-        let pid = child.id();
+        let target = kill::tests::key_of(child.id());
         let (commands, updates) = spawn(1_000, || {});
         commands
             .send(Command::Kill {
-                pid,
+                target,
                 mode: KillMode::Force,
             })
             .unwrap();
-        assert_eq!(next_result(&updates), CommandResult::Killed { pid });
+        assert_eq!(
+            next_result(&updates),
+            CommandResult::SignalSent {
+                target,
+                mode: KillMode::Force
+            }
+        );
         assert!(!child.wait().unwrap().success());
     }
 
@@ -283,8 +334,8 @@ mod tests {
             let left = deadline.saturating_duration_since(Instant::now());
             match updates.recv_timeout(left) {
                 Ok(_) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => panic!("thread did not exit"),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("thread did not exit"),
             }
         }
     }

@@ -4,22 +4,68 @@
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessInfo {
     pub pid: u32,
+    /// Process start time, Unix seconds. Together with `pid` this identifies a process
+    /// uniquely (PIDs get reused); see [`ProcessKey`].
+    pub start_time: u64,
     pub parent_pid: Option<u32>,
     pub name: String,
     /// Owning user name, if it could be resolved.
     pub user: Option<String>,
-    /// CPU usage in percent of ONE core (can exceed 100 on multi-core, like Activity Monitor).
-    pub cpu_percent: f32,
-    /// Resident memory in bytes.
-    pub memory_bytes: u64,
-    /// Bytes read from disk since the previous sample.
-    pub disk_read_bytes: u64,
-    /// Bytes written to disk since the previous sample.
-    pub disk_write_bytes: u64,
+    /// CPU usage in percent of ONE core (can exceed 100 on multi-core, like Activity Monitor),
+    /// averaged over the last interval. `None` when macOS doesn't let an unprivileged app
+    /// read it (other users' processes) or on a process's first sample.
+    pub cpu_percent: Option<f32>,
+    /// Resident memory in bytes. `None` when not readable without root.
+    pub memory_bytes: Option<u64>,
+    /// Bytes read from disk since the previous sample. `None` when not readable.
+    pub disk_read_bytes: Option<u64>,
+    /// Bytes written to disk since the previous sample. `None` when not readable.
+    pub disk_write_bytes: Option<u64>,
     /// Seconds since the process started.
     pub run_time_secs: u64,
-    pub status: String,
+    pub status: ProcessStatus,
     pub exe_path: Option<String>,
+}
+
+impl ProcessInfo {
+    pub fn key(&self) -> ProcessKey {
+        ProcessKey {
+            pid: self.pid,
+            start_time: self.start_time,
+        }
+    }
+}
+
+/// Stable identity of one process: a PID alone can be reused by a new process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProcessKey {
+    pub pid: u32,
+    /// Unix seconds, same as [`ProcessInfo::start_time`].
+    pub start_time: u64,
+}
+
+/// Scheduler state of a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProcessStatus {
+    Running,
+    Sleeping,
+    Idle,
+    Stopped,
+    Zombie,
+    Unknown,
+}
+
+impl ProcessStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "Running",
+            Self::Sleeping => "Sleeping",
+            Self::Idle => "Idle",
+            Self::Stopped => "Stopped",
+            Self::Zombie => "Zombie",
+            Self::Unknown => "Unknown",
+        }
+    }
 }
 
 /// Whole-machine numbers for one sample, as seen in the Performance tab.
@@ -34,15 +80,17 @@ pub struct SystemStats {
     pub memory_total_bytes: u64,
     pub swap_used_bytes: u64,
     pub swap_total_bytes: u64,
-    /// Sum of all processes' disk reads since the previous sample.
+    /// Bytes read from all physical disks since the previous sample (device-level, so it
+    /// includes processes the app can't inspect).
     pub disk_read_bytes: u64,
-    /// Sum of all processes' disk writes since the previous sample.
+    /// Bytes written to all physical disks since the previous sample.
     pub disk_write_bytes: u64,
     /// Bytes received on all network interfaces since the previous sample.
     pub net_rx_bytes: u64,
     /// Bytes sent on all network interfaces since the previous sample.
     pub net_tx_bytes: u64,
     pub uptime_secs: u64,
+    /// Always equals `Snapshot::processes.len()`.
     pub process_count: usize,
     pub os_version: String,
     pub host_name: String,
@@ -69,21 +117,25 @@ pub enum KillMode {
 /// Commands the GUI sends to the backend.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    Kill {
-        pid: u32,
-        mode: KillMode,
-    },
+    /// Signal `target`. The backend refuses if `target.pid` now belongs to a different
+    /// process (different start time), so a stale row can never kill an unrelated process.
+    Kill { target: ProcessKey, mode: KillMode },
     /// Change how often the backend samples.
-    SetInterval {
-        millis: u64,
-    },
+    SetInterval { millis: u64 },
 }
 
 /// Result of a command, reported back to the GUI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CommandResult {
-    Killed { pid: u32 },
-    Failed { pid: u32, error: String },
+    /// The signal was delivered. The process may still take time to exit (or ignore SIGTERM).
+    SignalSent {
+        target: ProcessKey,
+        mode: KillMode,
+    },
+    Failed {
+        target: ProcessKey,
+        error: String,
+    },
 }
 
 /// Messages from backend to GUI.

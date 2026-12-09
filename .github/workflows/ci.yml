@@ -28,6 +28,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          # Releases ship a universal binary; build the Intel slice too so
+          # breakage that only shows up there is caught before tagging.
+          targets: x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -37,7 +40,10 @@ jobs:
         run: cargo fmt --all --check
 
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+
+      - name: cargo build (release, x86_64)
+        run: cargo build --release --locked -p frontend --bin task-manager --target x86_64-apple-darwin

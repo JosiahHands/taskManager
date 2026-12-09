@@ -5,13 +5,18 @@ A Windows-style Task Manager for macOS, written in Rust with [egui](https://gith
 ## Features
 
 **Processes tab**
-- Lists running processes with their CPU, memory and other resource usage
-- Sort by any column
-- Search/filter by name
-- End Task (graceful quit) or Force Quit a selected process
+- Lists running processes with their PID, user, CPU, memory, disk activity, run time and status
+- Sort by any column (click the header again to reverse)
+- Search by name or PID (⌘F focuses the search box, Esc clears it)
+- **End task** sends `SIGTERM`. Most apps exit right away, and many Mac apps quit *without* asking you to save unsaved work, so save first. Shortcut: ⌘⌫ or forward-Delete (⌦).
+- **Force quit** sends `SIGKILL` after a confirmation: the process stops immediately and cannot clean up.
+- Right-click a process for the same actions plus Copy PID / Copy path
+
+A "—" in a cell means macOS doesn't expose that value to an unprivileged app. This is typical for CPU, memory and disk figures of processes owned by other users (root and system daemons). Task Manager can't stop those processes either unless it runs with matching privileges, and it shows the error when it can't.
 
 **Performance tab**
-- Live graphs for CPU, memory, disk and network activity
+- Live graphs of the last 60 samples for CPU (with per-core bars), memory and swap, physical-disk read/write, and network receive/send
+- Refresh interval selectable in the status bar (0.5 s to 5 s)
 
 ## Install
 
@@ -45,7 +50,7 @@ To build the universal `.app` bundle and release archives locally (both `aarch64
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-app/scripts/bundle-macos.sh        # output in app/dist/
+./scripts/bundle-macos.sh          # run from app/; output in app/dist/
 ```
 
 Pass `--skip-build` to bundle binaries you have already built, or set `VERSION=x.y.z` to override the version.
@@ -65,7 +70,7 @@ app/
 
 ## Releases
 
-Releases are built by GitHub Actions. To cut one:
+Every push and pull request runs CI on macOS: formatting, clippy and the test suite. Releases are built by GitHub Actions too. To cut one:
 
 1. Bump `version` under `[workspace.package]` in `app/Cargo.toml`.
 2. Commit, then tag and push:
@@ -75,7 +80,7 @@ Releases are built by GitHub Actions. To cut one:
    git push origin v0.1.0
    ```
 
-The release workflow checks that the tag matches the Cargo version, builds both architectures, combines them into a universal binary, bundles and ad-hoc signs `TaskManager.app`, and publishes a GitHub Release with the zip, the tarball and checksums.
+The release workflow checks that the tag matches the Cargo version, runs the checks, builds both architectures, combines them into a universal binary, bundles and ad-hoc signs `TaskManager.app`, and publishes a GitHub Release with the zip, the tarball and checksums.
 
 ## License
 

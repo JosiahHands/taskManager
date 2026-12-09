@@ -9,6 +9,7 @@
 # Environment:
 #   VERSION           Override the version (default: frontend package version from Cargo).
 #   SKIP_BUILD=1      Same as --skip-build.
+#   CI=true           Make a failed icon generation an error (set by GitHub Actions).
 #
 # Outputs (in app/dist/):
 #   TaskManager.app
@@ -105,7 +106,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$UNIVERSAL" "$APP/Contents/MacOS/$BIN_NAME"
 chmod 755 "$APP/Contents/MacOS/$BIN_NAME"
 
-# Icon: generated at build time; failures are non-fatal.
+# Icon: generated at build time. Failures are non-fatal locally but fatal in
+# CI (CI=true), so a release can never ship without an icon.
 make_icon() {
     local png="$WORK_DIR/icon_1024.png"
     local iconset="$WORK_DIR/AppIcon.iconset"
@@ -126,6 +128,10 @@ log "Generating icon"
 if make_icon; then
     ICON_PLIST=$'\t<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>'
 else
+    if [[ "${CI:-}" == "true" ]]; then
+        echo "error: icon generation failed (fatal in CI)" >&2
+        exit 1
+    fi
     warn "icon generation failed; continuing without an icon"
     rm -f "$APP/Contents/Resources/AppIcon.icns"
 fi
