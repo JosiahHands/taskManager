@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["shared", "backEnd", "frontEnd"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/JosiahHands/taskManager"
+
+[workspace.dependencies]
+shared = { path = "shared" }
+backend = { path = "backEnd" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,13 @@
+[package]
+name = "backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+shared = { workspace = true }
+# Only the pieces we use: processes/CPU/memory ("system"), interfaces ("network"), uid -> name ("user").
+sysinfo = { version = "0.40", default-features = false, features = ["system", "network", "user"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

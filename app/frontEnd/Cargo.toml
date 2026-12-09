@@ -1,0 +1,15 @@
+[package]
+name = "frontend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "task-manager"
+path = "src/main.rs"
+
+[dependencies]
+shared = { workspace = true }
+backend = { workspace = true }
+eframe = "0.38"
+egui_extras = "0.38"
