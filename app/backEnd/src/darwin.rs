@@ -212,6 +212,71 @@ pub(crate) fn exe_path(pid: u32) -> Option<String> {
     Some(String::from_utf8_lossy(&buf[..len]).into_owned())
 }
 
+/// `argv[0]` as the process was launched (what `ps -c` shows). Readable only for
+/// the current user's processes; `None` otherwise or if the args can't be parsed.
+pub(crate) fn argv0(pid: u32) -> Option<String> {
+    let pid = i32::try_from(pid).ok()?;
+    let mut argmax: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `argmax` is valid for writes of `len` bytes.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&mut argmax as *mut libc::c_int).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || argmax <= 0 {
+        return None;
+    }
+    thread_local! {
+        // Reused across calls: ARGMAX is ~1 MB and this runs for every process.
+        static BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    BUF.with_borrow_mut(|buf| {
+        if buf.len() < argmax as usize {
+            buf.resize(argmax as usize, 0);
+        }
+        let mut len = buf.len();
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        // SAFETY: `buf` is valid for writes of `len` bytes.
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        parse_procargs2_argv0(&buf[..len.min(buf.len())])
+    })
+}
+
+/// `KERN_PROCARGS2` layout: `int argc`, the exec path, NUL padding, then argv.
+fn parse_procargs2_argv0(buf: &[u8]) -> Option<String> {
+    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
+    if argc < 1 {
+        return None;
+    }
+    let rest = &buf[4..];
+    let exec_end = rest.iter().position(|&b| b == 0)?;
+    let rest = &rest[exec_end..];
+    let start = rest.iter().position(|&b| b != 0)?;
+    let rest = &rest[start..];
+    let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+    let arg = String::from_utf8_lossy(&rest[..end]).into_owned();
+    (!arg.is_empty()).then_some(arg)
+}
+
 /// `mach_timebase_info_data_t`; declared here because libc deprecates its
 /// Mach bindings in favour of the mach2 crate.
 #[repr(C)]
@@ -484,5 +549,20 @@ mod tests {
         let devices = block_devices_io();
         assert!(!devices.is_empty(), "at least the boot disk");
         assert!(devices.iter().any(|d| d.read_bytes > 0));
+    }
+
+    #[test]
+    fn procargs2_argv0_parsing() {
+        let mut buf = 2i32.to_ne_bytes().to_vec();
+        buf.extend_from_slice(b"/u/.local/share/claude/versions/2.1.336\0\0\0claude\0--resume\0");
+        assert_eq!(parse_procargs2_argv0(&buf).as_deref(), Some("claude"));
+        assert_eq!(parse_procargs2_argv0(&0i32.to_ne_bytes()), None);
+        assert_eq!(parse_procargs2_argv0(b"\x01"), None);
+    }
+
+    #[test]
+    fn argv0_of_own_process() {
+        let me = argv0(std::process::id()).expect("own argv0 readable");
+        assert!(!me.is_empty());
     }
 }

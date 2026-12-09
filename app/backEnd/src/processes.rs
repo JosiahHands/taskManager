@@ -118,7 +118,8 @@ fn identity(
     disk: Option<(u64, u64)>,
 ) -> Tracked {
     let exe_path = darwin::exe_path(k.pid);
-    let name = display_name(&k.comm, exe_path.as_deref());
+    let argv0 = darwin::argv0(k.pid);
+    let name = display_name(argv0.as_deref(), &k.comm, exe_path.as_deref());
     Tracked {
         comm: k.comm.clone(),
         name,
@@ -129,12 +130,19 @@ fn identity(
     }
 }
 
-/// Pick the name to show. `p_comm` is what the process calls itself but is cut at
-/// 16 bytes; the executable's file name is untruncated but can be unrelated (e.g. a
-/// versioned binary `~/.local/share/x/versions/2.1.3` whose comm is `claude`). Use the
-/// file name only when it extends `comm`, otherwise `comm`; fall back to the file name
-/// when `comm` is empty.
-fn display_name(comm: &str, exe_path: Option<&str>) -> String {
+/// Pick the name to show, matching `ps -c` / Activity Monitor where possible:
+/// 1. the file name of `argv[0]` (readable for our own processes; e.g. Claude Code's
+///    binary lives at `.../versions/2.1.3` but is launched as `claude`), without a
+///    login shell's leading `-`;
+/// 2. otherwise `p_comm` (the exec'd file name, cut at 16 bytes), extended to the full
+///    executable file name when that file name starts with it.
+fn display_name(argv0: Option<&str>, comm: &str, exe_path: Option<&str>) -> String {
+    if let Some(a) = argv0
+        .map(|a| a.rsplit('/').next().unwrap_or(a).trim_start_matches('-'))
+        .filter(|a| !a.is_empty())
+    {
+        return a.to_string();
+    }
     let file = exe_path
         .and_then(|p| Path::new(p).file_name())
         .map(|n| n.to_string_lossy().into_owned())
@@ -247,19 +255,39 @@ mod tests {
     }
 
     #[test]
-    fn display_name_prefers_untruncated_matching_file_name() {
+    fn display_name_rules() {
+        // argv[0] wins (versioned binary launched as `claude`, login shell, full path).
         assert_eq!(
             display_name(
+                Some("claude"),
+                "2.1.336",
+                Some("/u/.local/share/claude/versions/2.1.336")
+            ),
+            "claude"
+        );
+        assert_eq!(display_name(Some("-zsh"), "zsh", Some("/bin/zsh")), "zsh");
+        assert_eq!(
+            display_name(
+                Some("/A.app/Contents/MacOS/T3 Code (Beta) Helper (Renderer)"),
+                "T3 Code (Beta) H",
+                None
+            ),
+            "T3 Code (Beta) Helper (Renderer)"
+        );
+        // No argv[0] (other users' processes): comm, extended by a matching file name.
+        assert_eq!(
+            display_name(
+                None,
                 "T3 Code (Beta) H",
                 Some("/A.app/Contents/MacOS/T3 Code (Beta) Helper (Renderer)")
             ),
             "T3 Code (Beta) Helper (Renderer)"
         );
         assert_eq!(
-            display_name("claude", Some("/u/.local/share/claude/versions/2.1.336")),
-            "claude"
+            display_name(None, "launchd", Some("/sbin/launchd")),
+            "launchd"
         );
-        assert_eq!(display_name("kernel_task", None), "kernel_task");
-        assert_eq!(display_name("", Some("/bin/zsh")), "zsh");
+        assert_eq!(display_name(Some(""), "kernel_task", None), "kernel_task");
+        assert_eq!(display_name(None, "", Some("/bin/zsh")), "zsh");
     }
 }
