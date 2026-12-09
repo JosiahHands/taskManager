@@ -119,10 +119,8 @@ pub(crate) fn all_processes() -> io::Result<Vec<KinfoProc>> {
         if !len.is_multiple_of(KINFO_PROC_SIZE) {
             return Err(io::Error::other("unexpected kinfo_proc size"));
         }
-        return Ok(buf[..len]
-            .chunks_exact(KINFO_PROC_SIZE)
-            .map(KinfoProc::parse)
-            .collect());
+        let (records, _) = buf[..len].as_chunks::<KINFO_PROC_SIZE>();
+        return Ok(records.iter().map(|r| KinfoProc::parse(r)).collect());
     }
     Err(io::Error::other("process table kept growing"))
 }
