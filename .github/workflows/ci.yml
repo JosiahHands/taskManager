@@ -25,8 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          # Pinned so a new stable release (and its new clippy lints) can't break
+          # main without a code change. Bump deliberately, together with any fixes.
+          toolchain: 1.100.1
           components: clippy, rustfmt
           # Releases ship a universal binary; build the Intel slice too so
           # breakage that only shows up there is caught before tagging.
